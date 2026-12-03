@@ -1,4 +1,3 @@
-
 import os
 import streamlit as st
 import pandas as pd
@@ -10,7 +9,7 @@ from sklearn.compose import ColumnTransformer
 from sklearn.pipeline import Pipeline
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LinearRegression, LogisticRegression
-from sklearn.metrics import r2_score, accuracy_score, classification_report
+from sklearn.metrics import r2_score, accuracy_score
 
 # --------------------------------------------------
 # PAGE CONFIGURATION
@@ -27,24 +26,50 @@ st.title("🎓 College Admission Prediction System")
 st.write("Machine Learning Based College Admission Analysis")
 st.divider()
 
+
 # --------------------------------------------------
 # LOAD DATASETS
 # --------------------------------------------------
 @st.cache_data
 def load_regression_data():
-    df = pd.read_csv(os.path.join(BASE_DIR, "admission_data.csv"))
+    path = os.path.join(BASE_DIR, "admission_data.csv")
+
+    if not os.path.exists(path):
+        raise FileNotFoundError(
+            "admission_data.csv was not found. Upload it to the GitHub repository."
+        )
+
+    df = pd.read_csv(path)
     df.columns = df.columns.str.strip()
     return df
 
+
 @st.cache_data
 def load_classification_data():
-    path = os.path.join(
+    # Prefer the compressed file to reduce the GitHub upload size.
+    compressed_path = os.path.join(
+        BASE_DIR, "genz_college_admission_prediction_small.csv.gz"
+    )
+    original_path = os.path.join(
         BASE_DIR, "genz_college_admission_prediction.csv"
     )
-    # Limit rows to reduce RAM usage
-    df = pd.read_csv(path, nrows=100000)
+
+    if os.path.exists(compressed_path):
+        path = compressed_path
+    elif os.path.exists(original_path):
+        path = original_path
+    else:
+        raise FileNotFoundError(
+            "Dataset not found. Upload "
+            "'genz_college_admission_prediction_small.csv.gz' "
+            "or 'genz_college_admission_prediction.csv' to GitHub."
+        )
+
+    # Read at most 100,000 rows to limit memory usage.
+    df = pd.read_csv(path, nrows=100000, low_memory=False)
     df.columns = df.columns.str.strip()
     return df
+
 
 # --------------------------------------------------
 # TRAIN REGRESSION MODEL
@@ -53,8 +78,17 @@ def load_classification_data():
 def train_regression_model():
     df = load_regression_data()
 
+    if "Chance of Admit" not in df.columns:
+        raise ValueError(
+            "The regression dataset must contain 'Chance of Admit'."
+        )
+
     X = df.drop(columns=["Chance of Admit"])
     y = df["Chance of Admit"]
+
+    # Convert feature columns to numeric values.
+    X = X.apply(pd.to_numeric, errors="coerce")
+    X = X.fillna(X.median())
 
     scaler = StandardScaler()
     X_scaled = scaler.fit_transform(X)
@@ -62,9 +96,10 @@ def train_regression_model():
     model = LinearRegression()
     model.fit(X_scaled, y)
 
-    return model, scaler, X.columns.tolist(), r2_score(
-        y, model.predict(X_scaled)
-    )
+    score = r2_score(y, model.predict(X_scaled))
+
+    return model, scaler, X.columns.tolist(), score
+
 
 # --------------------------------------------------
 # TRAIN CLASSIFICATION MODEL
@@ -73,33 +108,55 @@ def train_regression_model():
 def train_classification_model():
     df = load_classification_data()
 
+    required_columns = [
+        "admission_status", "gender", "state", "age",
+        "family_income", "high_school_gpa", "sat_score",
+        "act_score", "attendance_rate", "ap_courses",
+        "extracurricular_count", "volunteer_hours",
+        "leadership_positions", "coding_projects",
+        "social_media_hours", "online_certifications",
+        "essay_score", "recommendation_score", "interview_score"
+    ]
+
+    missing_columns = [col for col in required_columns if col not in df.columns]
+    if missing_columns:
+        raise ValueError(
+            "The classification dataset is missing these columns: "
+            + ", ".join(missing_columns)
+        )
+
     df = df.drop(columns=["student_id"], errors="ignore")
     df = df.dropna(subset=["admission_status"])
 
-    y = df["admission_status"].astype(int)
+    y = pd.to_numeric(df["admission_status"], errors="coerce")
+    valid_rows = y.notna()
+    df = df.loc[valid_rows].copy()
+    y = y.loc[valid_rows].astype(int)
+
     X = df.drop(columns=["admission_status"])
 
     numeric_cols = X.select_dtypes(include=np.number).columns.tolist()
     categorical_cols = X.select_dtypes(exclude=np.number).columns.tolist()
 
-    preprocessing = ColumnTransformer([
-        (
-            "numeric",
-            Pipeline([
-                ("imputer", SimpleImputer(strategy="median")),
-                ("scaler", StandardScaler())
-            ]),
-            numeric_cols
-        ),
-        (
-            "categorical",
-            Pipeline([
-                ("imputer", SimpleImputer(strategy="most_frequent")),
-                ("encoder", OneHotEncoder(handle_unknown="ignore"))
-            ]),
-            categorical_cols
+    transformers = []
+
+    if numeric_cols:
+        numeric_pipeline = Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler())
+        ])
+        transformers.append(("numeric", numeric_pipeline, numeric_cols))
+
+    if categorical_cols:
+        categorical_pipeline = Pipeline([
+            ("imputer", SimpleImputer(strategy="most_frequent")),
+            ("encoder", OneHotEncoder(handle_unknown="ignore"))
+        ])
+        transformers.append(
+            ("categorical", categorical_pipeline, categorical_cols)
         )
-    ])
+
+    preprocessing = ColumnTransformer(transformers)
 
     model = Pipeline([
         ("preprocessing", preprocessing),
@@ -107,7 +164,8 @@ def train_classification_model():
     ])
 
     X_train, X_test, y_train, y_test = train_test_split(
-        X, y,
+        X,
+        y,
         test_size=0.2,
         random_state=42,
         stratify=y
@@ -115,10 +173,10 @@ def train_classification_model():
 
     model.fit(X_train, y_train)
     predictions = model.predict(X_test)
-
     accuracy = accuracy_score(y_test, predictions)
 
     return model, accuracy, X, numeric_cols, categorical_cols
+
 
 # --------------------------------------------------
 # TABS
@@ -128,6 +186,7 @@ tab1, tab2, tab3 = st.tabs([
     "🎯 Admission Status",
     "📈 Project Analysis"
 ])
+
 
 # ==================================================
 # TAB 1 - REGRESSION
@@ -171,7 +230,9 @@ with tab1:
                 "Research": research
             }])
 
-            student = student[features]
+            student = student.reindex(columns=features)
+            student = student.apply(pd.to_numeric, errors="coerce")
+
             prediction = float(
                 reg_model.predict(scaler.transform(student))[0]
             )
@@ -184,6 +245,7 @@ with tab1:
 
     except Exception as e:
         st.error(f"Regression error: {e}")
+
 
 # ==================================================
 # TAB 2 - CLASSIFICATION
@@ -209,12 +271,22 @@ with tab2:
 
             with c1:
                 age = st.number_input("Age", 15, 40, 19)
-                gender = st.selectbox(
-                    "Gender", sorted(clf_data["gender"].dropna().unique())
+
+                gender_options = sorted(
+                    clf_data["gender"].dropna().unique().tolist()
                 )
-                state = st.selectbox(
-                    "State", sorted(clf_data["state"].dropna().unique())
+                state_options = sorted(
+                    clf_data["state"].dropna().unique().tolist()
                 )
+
+                if not gender_options or not state_options:
+                    raise ValueError(
+                        "The gender or state column has no usable values."
+                    )
+
+                gender = st.selectbox("Gender", gender_options)
+                state = st.selectbox("State", state_options)
+
                 income = st.number_input(
                     "Family Income", 0, 1000000, 40000
                 )
@@ -288,7 +360,8 @@ with tab2:
                 "interview_score": interview
             }])
 
-            student = student[clf_data.columns]
+            # Match the exact feature order used during training.
+            student = student.reindex(columns=clf_data.columns)
 
             result = int(clf_model.predict(student)[0])
             probabilities = clf_model.predict_proba(student)[0]
@@ -303,6 +376,7 @@ with tab2:
 
     except Exception as e:
         st.error(f"Classification error: {e}")
+
 
 # ==================================================
 # TAB 3 - PROJECT ANALYSIS
@@ -322,6 +396,8 @@ with tab3:
         filepath = os.path.join(BASE_DIR, filename)
         if os.path.exists(filepath):
             st.image(filepath, caption=caption, use_container_width=True)
+        else:
+            st.info(f"{filename} is not available in the repository.")
 
     st.divider()
     st.subheader("Classification Results")
@@ -336,6 +412,8 @@ with tab3:
         filepath = os.path.join(BASE_DIR, filename)
         if os.path.exists(filepath):
             st.image(filepath, caption=caption, use_container_width=True)
+        else:
+            st.info(f"{filename} is not available in the repository.")
 
 st.divider()
 st.caption("College Admission Prediction | Machine Learning Project")
